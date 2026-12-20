@@ -1,0 +1,12 @@
+# Local generated inspection reports
+硬件体检报告_*.html
+硬件体检数据_*.json
+
+# Release build output directory
+dist/
+_zip_stage/
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+*.tmp

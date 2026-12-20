@@ -1,0 +1,114 @@
+name: Release Portable Bundle
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Compile & Publish Portable Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Version & Compile Portable Artifacts
+        id: build
+        shell: powershell
+        run: |
+          $verBanner = (powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\HardwareInspector.ps1 -Version | Out-String).Trim()
+          if ($verBanner -notmatch 'v(\d+\.\d+\.\d+(?:-[0-9A-Za-z\.]+)?)') {
+            throw "Unable to parse semantic version from: $verBanner"
+          }
+          $scriptVer = $Matches[1]
+          $expectedTag = "v$scriptVer"
+          Write-Host "Detected Script Version: $expectedTag"
+
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne $expectedTag) {
+            throw "Git tag '$($env:GITHUB_REF_NAME)' does not match HardwareInspector.ps1 `$ToolVersion '$expectedTag'!"
+          }
+
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-SingleFile.ps1 -ReleaseOutDir dist
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-SingleFile.ps1 -Check
+
+          "version=$scriptVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$expectedTag"   | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Smoke-Test Compiled Portable .cmd
+        shell: powershell
+        run: |
+          $testDir = Join-Path $env:RUNNER_TEMP "release-smoke"
+          New-Item -ItemType Directory -Path $testDir -Force | Out-Null
+          $env:HWI_NO_ELEVATE = "1"
+          $env:HWI_NO_OPEN    = "1"
+          $env:HWI_NO_PAUSE   = "1"
+          $cmdCopy = Join-Path $testDir "PC-Hardware-Inspector-Portable.cmd"
+          Copy-Item -LiteralPath ".\dist\PC-Hardware-Inspector-Portable.cmd" -Destination $cmdCopy -Force
+          & cmd.exe /c "`"$cmdCopy`""
+          if ($LASTEXITCODE -ne 0) { throw "Compiled portable .cmd failed with exit code $LASTEXITCODE" }
+          $reports = @(Get-ChildItem -Path $testDir -Filter "硬件体检报告_*.html")
+          if ($reports.Count -lt 1 -or $reports[0].Length -lt 8192) {
+            throw "Compiled portable .cmd did not produce a valid HTML report!"
+          }
+          Write-Host "[OK] Release artifact verified: $($reports[0].Name) ($($reports[0].Length) bytes)"
+
+      - name: Generate Release Notes Header
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: powershell
+        run: |
+          $ver = "${{ steps.build.outputs.version }}"
+          $repo = "${{ github.repository }}"
+          $shaText = (Get-Content -LiteralPath ".\dist\SHA256SUMS.txt" -Raw -Encoding UTF8).Trim()
+          $notes = @"
+          ## 一键在线运行（PowerShell `irm | iex`，无需手动下载）
+
+          在 Windows 10 / Windows 11 上右键开始菜单打开 **终端 (PowerShell)**，粘贴以下命令回车即可：
+
+          ```powershell
+          irm https://raw.githubusercontent.com/$repo/main/get.ps1 | iex
+          ```
+
+          ---
+
+          ## 离线便携版下载说明（U 盘装机 / 无网环境双击即用）
+
+          | 文件名 | 适用场景与说明 |
+          | :--- | :--- |
+          | **`一键硬件体检_单文件便携版.cmd`** | **最推荐**：中文名独立单文件便携版，拷入 U 盘或发送到任意 Win10/Win11 电脑**双击即用**，零依赖 |
+          | **`PC-Hardware-Inspector-Portable.cmd`** | 纯英文文件名同款单文件便携版（内容完全相同，方便英文系统或命令行 `curl -LO` 下载） |
+          | **`PC-Hardware-Inspector-v$ver.zip`** | 完整工具压缩包（内含单文件版、模块化 `.bat` + `.ps1`、离线说明文档 `README.md` 与 `LICENSE`） |
+          | **`HardwareInspector.ps1`** | 独立 PowerShell 核心引擎脚本（供 `get.ps1` 在线加速拉取及技术人员批量自动化调用） |
+
+          ### SHA-256 完整性校验
+          ```text
+          $shaText
+          ```
+          "@
+          # Strip leading indentation from here-string
+          $cleanNotes = ($notes -split "`r?`n" | ForEach-Object { $_ -replace '^\s{10}', '' }) -join "`n"
+          [System.IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP "release_notes.md"), $cleanNotes, (New-Object System.Text.UTF8Encoding($false)))
+
+      - name: Upload Portable Bundle to Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PC-Hardware-Inspector-v${{ steps.build.outputs.version }}-Portable
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "PC Hardware Inspector v${{ steps.build.outputs.version }}"
+          body_path: ${{ runner.temp }}/release_notes.md
+          generate_release_notes: true
+          files: |
+            dist/一键硬件体检_单文件便携版.cmd
+            dist/PC-Hardware-Inspector-Portable.cmd
+            dist/PC-Hardware-Inspector-v${{ steps.build.outputs.version }}.zip
+            dist/HardwareInspector.ps1
+            dist/SHA256SUMS.txt

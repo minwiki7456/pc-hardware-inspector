@@ -1,0 +1,33 @@
+name: "未收录新硬件 / 硬件信息库补充与修正"
+description: "提交工具尚未收录的新上市硬件、品牌机 OEM 料号，或修正现有品牌/主控识别规则"
+title: "[硬件库] "
+labels: ["hardware-db"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢帮助完善 **PC Hardware Inspector** 硬件特征库！
+        若您是从体检报告页面点击「一键提交到 GitHub Issue」跳转而来，下方字段已自动填入**脱敏后**的硬件特征（不含任何序列号、主机名或个人隐私）。
+  - type: input
+    id: environment
+    attributes:
+      label: "运行环境与工具版本"
+      description: "工具版本、操作系统版本、CPU 架构与设备形态"
+      placeholder: "例如：工具版本 v1.0.0 | Microsoft Windows 11 专业版 | 架构 X64"
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: "未收录或需修正的硬件标识清单（脱敏）"
+      description: "可直接粘贴 HTML 报告第八节复制的 Markdown 表格或脱敏硬件特征快照"
+      placeholder: "粘贴报告中复制的未收录硬件表格..."
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: "实物品牌 / 购买型号补充说明（选填）"
+      description: "如果您知道该硬件的实际零售品牌、具体型号或外包装标注（如「致态 TiPro9000 2TB」「华硕天选 6 Pro 内屏」），欢迎补充以便精确归类"
+    validations:
+      required: false

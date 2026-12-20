@@ -4,6 +4,7 @@ set "SELF_CMD=%~f0"
 set "INSPECTOR_BASE_DIR=%~dp0"
 
 if /i "%~1"=="--elevated" goto :RUN_PAYLOAD
+if "%HWI_NO_ELEVATE%"=="1" goto :RUN_PAYLOAD
 fltmc >nul 2>&1
 if %errorlevel% equ 0 goto :RUN_PAYLOAD
 
@@ -18,7 +19,8 @@ exit /b %errorlevel%
 # === POWERSHELL_PAYLOAD_BEGIN ===
 <#
 .SYNOPSIS
-    Windows 全硬件真伪、健康度与靠谱度一键深度体检工具 v2.0 (兼容 Win10 / Win11 | x86 / x64 / ARM64)
+    PC Hardware Inspector —— Windows 全硬件真伪、健康度与靠谱度一键深度体检工具 (兼容 Win10 / Win11 | x86 / x64 / ARM64)
+    版本号见下方 $ToolVersion (遵循语义化版本 SemVer)，项目主页: https://github.com/minwiki7456/pc-hardware-inspector
 .DESCRIPTION
     零第三方依赖、纯离线本地运行，覆盖运行 Windows 10 及以上系统的几乎所有主流与特种硬件平台：
     [支持架构] x64 (AMD64)、x86、ARM64 / ARM (高通骁龙 X Elite/Plus/8cx/SQ、Apple M系虚拟机等)
@@ -42,20 +44,100 @@ param(
     [switch]$IncludeUsb,
     [switch]$NoHtml,
     [switch]$NoOpen,
-    [switch]$NoPause
+    [switch]$NoPause,
+    [switch]$NoFeedback,
+    [switch]$Version
 )
 
+# ---- 版本与项目信息 (发布时 CI 会校验 Git Tag 必须等于 v$ToolVersion) ----
+$ToolName    = "PC Hardware Inspector"
+$ToolVersion = "1.0.0"
+$KbDate      = "2026.12"
+$RepoSlug    = "minwiki7456/pc-hardware-inspector"
+$RepoUrl     = "https://github.com/$RepoSlug"
+
+if ($Version) {
+    Write-Output "$ToolName v$ToolVersion (KB $KbDate)"
+    return
+}
+
 $ErrorActionPreference = "Continue"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+
+# 环境变量开关 (供单文件 .cmd / get.ps1 / CI / 批量部署使用)
+if ($env:HWI_NO_PAUSE -eq "1") { $NoPause = $true }
+if ($env:HWI_NO_OPEN  -eq "1") { $NoOpen  = $true }
+if ($env:HWI_EXPORT_JSON -eq "1") { $ExportJson = $true }
+if ($env:HWI_NO_FEEDBACK -eq "1") { $NoFeedback = $true }
+
+function Test-DirWritable {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return $false }
+    try {
+        if (-not (Test-Path -LiteralPath $Dir)) { New-Item -ItemType Directory -Path $Dir -Force -ErrorAction Stop | Out-Null }
+        $probe = Join-Path $Dir (".hwi_write_test_" + [Guid]::NewGuid().ToString("N"))
+        [System.IO.File]::WriteAllText($probe, "ok")
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+        return $true
+    } catch { return $false }
+}
+
+function Test-IsSystemOrTempDir {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return $true }
+    $norm = $Dir.TrimEnd('\', '/')
+    $winDir = if ($env:WINDIR) { $env:WINDIR.TrimEnd('\', '/') } else { "C:\Windows" }
+    $tmpDir = ([System.IO.Path]::GetTempPath()).TrimEnd('\', '/')
+    if ($norm.StartsWith($winDir, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($norm.StartsWith($tmpDir, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    return $false
+}
 
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
-    if (-not [string]::IsNullOrWhiteSpace($env:INSPECTOR_BASE_DIR) -and (Test-Path -LiteralPath $env:INSPECTOR_BASE_DIR)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:INSPECTOR_BASE_DIR) -and (-not (Test-IsSystemOrTempDir -Dir $env:INSPECTOR_BASE_DIR))) {
         $OutputDir = $env:INSPECTOR_BASE_DIR
-    } elseif (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+    } elseif (-not [string]::IsNullOrWhiteSpace($PSScriptRoot) -and (-not (Test-IsSystemOrTempDir -Dir $PSScriptRoot))) {
         $OutputDir = $PSScriptRoot
-    } else {
+    } elseif (-not (Test-IsSystemOrTempDir -Dir (Get-Location).Path)) {
         $OutputDir = (Get-Location).Path
+    } else {
+        # 例如在管理员 PowerShell 默认目录 C:\Windows\System32 中通过 irm | iex 在线运行时，默认保存到桌面
+        $desk = [Environment]::GetFolderPath("Desktop")
+        $OutputDir = if (-not [string]::IsNullOrWhiteSpace($desk)) { $desk } else { (Get-Location).Path }
     }
+}
+# 输出目录不可写时 (如在只读介质 / 受控目录中运行) 自动回退到桌面或临时报告目录
+if (-not (Test-DirWritable -Dir $OutputDir)) {
+    $fallbackDirs = @(
+        ([Environment]::GetFolderPath("Desktop")),
+        (Join-Path ([Environment]::GetFolderPath("Desktop")) "HardwareInspector-Reports"),
+        (Join-Path ([System.IO.Path]::GetTempPath()) "HardwareInspector-Reports")
+    )
+    foreach ($fd in $fallbackDirs) {
+        if (-not [string]::IsNullOrWhiteSpace($fd) -and (Test-DirWritable -Dir $fd)) { $OutputDir = $fd; break }
+    }
+}
+
+# ---- 未收录硬件收集器：信息库未命中的硬件统一登记，生成脱敏反馈清单 ----
+$UnrecognizedItems = New-Object System.Collections.Generic.List[object]
+$UnrecognizedKeys  = @{}
+function Add-Unrecognized {
+    param(
+        [Parameter(Mandatory = $true)][string]$Category,
+        [string]$Name,
+        [string]$Identifiers,
+        [string]$Missing
+    )
+    if ($NoFeedback) { return }
+    $key = "$Category|$Identifiers|$Name"
+    if ($script:UnrecognizedKeys.ContainsKey($key)) { return }
+    $script:UnrecognizedKeys[$key] = $true
+    $script:UnrecognizedItems.Add([PSCustomObject]@{
+        Category    = $Category
+        Name        = if ($Name) { $Name.Trim() } else { "-" }
+        Identifiers = if ($Identifiers) { $Identifiers.Trim() } else { "-" }
+        Missing     = $Missing
+    })
 }
 
 # ============================================================================
@@ -549,10 +631,16 @@ function Get-NvmeControllerInfo {
         $isGenericSubsys = $false; $isOriginal = $true
         $vendorName = "$vendorName [长江存储/致态原厂定制子系统]"
     }
+    # 信息库命中情况 (供「未收录硬件反馈」使用)
+    $vendorKnown = ($vendorName -notmatch "^未知主控厂商")
+    $chipTableVendors = @("144D", "1C5C", "15B7", "1E4B", "1987", "126F", "1DBE", "10EC")
+    $chipKnown = $true
+    if ($v -in $chipTableVendors -and $chipName -match "\($d\)$") { $chipKnown = $false }
     return [PSCustomObject]@{
         VendorHex = $v; DeviceHex = $d; SubsysHex = $s
         VendorName = $vendorName; ChipName = $chipName
         IsOriginalBrand = $isOriginal; IsGenericSubsys = $isGenericSubsys; IsRaidHidden = $false
+        IsVendorKnown = $vendorKnown; IsChipKnown = $chipKnown
     }
 }
 
@@ -649,7 +737,7 @@ function Get-DiskBrandClassification {
     if ($null -ne $CtrlInfo -and $CtrlInfo.IsOriginalBrand) {
         return [PSCustomObject]@{ BrandName = "原厂 OEM 固态 ($m)"; Tier = 1; Category = "主控验证为一线原厂方案"; IsKnownBad = $false; IsVirtual = $false }
     }
-    return [PSCustomObject]@{ BrandName = "冷门/未收录型号 ($m)"; Tier = 3; Category = "非主流或未识别品牌"; IsKnownBad = $false; IsVirtual = $false }
+    return [PSCustomObject]@{ BrandName = "冷门/未收录型号 ($m)"; Tier = 3; Category = "非主流或未识别品牌"; IsKnownBad = $false; IsVirtual = $false; IsUnknown = $true }
 }
 
 # ============================================================================
@@ -658,7 +746,7 @@ function Get-DiskBrandClassification {
 
 Write-Host ""
 Write-Host "========================================================================" -ForegroundColor Cyan
-Write-Host "   Windows 全硬件真伪、健康度与靠谱度深度体检工具 v2.0 (Win10 / Win11)" -ForegroundColor Cyan
+Write-Host "   $ToolName v$ToolVersion —— Windows 全硬件真伪、健康度与靠谱度深度体检" -ForegroundColor Cyan
 Write-Host "========================================================================" -ForegroundColor Cyan
 
 $IsAdmin = Test-IsAdmin
@@ -807,6 +895,7 @@ if ($IsVirtualMachine) {
     $BoardLevel = "WARN"
     $BoardVerdict = "小众/未收录主板厂商 ($boardVendor)"
     $BoardFindings.Add("主板厂商 ($boardVendor $boardModel) 不在常见一二线列表中，可能为工控机、海外小众 OEM 或贴牌主板。")
+    Add-Unrecognized -Category "主板/整机" -Name "$boardVendor $boardModel" -Identifiers "Board=$boardVendor | $boardModel; System=$sysVendor | $sysModel; BIOS=$biosVendor" -Missing "主板/整机厂商未收录于品牌梯队库"
 }
 
 # UEFI / Secure Boot / TPM / PCIe ASPM 检查
@@ -1011,6 +1100,11 @@ $cpuBrandLabel = if ($cpuName -match "Intel|Xeon|Core|Pentium|Celeron") { "英�
                  elseif ($cpuName -match "MediaTek") { "联发科 (MediaTek ARM)" }
                  elseif ($cpuName -match "Ampere") { "Ampere (ARM 服务器处理器)" }
                  else { "通用处理器" }
+if ($cpuBrandLabel -eq "通用处理器" -and -not $IsVirtualMachine) {
+    $cpuIdStr = if ($regCpu0 -and $regCpu0.Identifier) { [string]$regCpu0.Identifier } else { "-" }
+    $cpuVendStr = if ($regCpu0 -and $regCpu0.VendorIdentifier) { [string]$regCpu0.VendorIdentifier } else { "-" }
+    Add-Unrecognized -Category "处理器 (CPU)" -Name $cpuName -Identifiers "Vendor=$cpuVendStr; Id=$cpuIdStr; Arch=$hostArch" -Missing "处理器厂商/系列未收录"
+}
 
 # CPU 防坑规则 1：ES / QS 工程测试版识别
 if ($cpuName -match "Genuine Intel\(R\) CPU 0000|AMD Eng Sample|^100-00000|\bES\b|Engineering Sample") {
@@ -1056,6 +1150,9 @@ $npuDevices = @($allPnp | Where-Object {
 })
 $NpuSummary = if ($npuDevices.Count -gt 0) {
     ($npuDevices | ForEach-Object {
+        if (-not $IsVirtualMachine -and $_.Name -notmatch "Intel|AI Boost|AMD|Ryzen AI|IPU|Qualcomm|Hexagon|Microsoft|NVIDIA") {
+            Add-Unrecognized -Category "AI 加速器 (NPU)" -Name ([string]$_.Name) -Identifiers ([string]$_.PNPDeviceID) -Missing "新型 NPU 硬件单元未收录"
+        }
         $st = if ($_.ConfigManagerErrorCode -eq 0) { "正常" } else { Get-PnpErrorDescription -Code ([int]$_.ConfigManagerErrorCode) }
         "$($_.Name) [$st]"
     }) -join " ; "
@@ -1178,6 +1275,15 @@ foreach ($vc in $wmiGpus) {
     } elseif ($IsArmPlatform -and $gName -match "Adreno") {
         "高通骁龙 SoC 片上集成 GPU"
     } else { "-" }
+
+    if (-not $IsVirtualMachine -and $chipVendor -notmatch "^虚拟") {
+        $gpuIds = "PCI VEN_$gVen DEV_$gDev SUBSYS_$gSubsys"
+        if ($chipVendor -match "^其他图形芯片") {
+            Add-Unrecognized -Category "显卡 (GPU)" -Name $gName -Identifiers $gpuIds -Missing "图形芯片厂商代码 0x$gVen 未收录"
+        } elseif ($subVendorCode -and -not $PciSubsysVendorMap.ContainsKey($subVendorCode) -and $subVendorCode -ne "0000") {
+            Add-Unrecognized -Category "显卡 (GPU)" -Name $gName -Identifiers $gpuIds -Missing "板卡/整机子系统厂商代码 0x$subVendorCode 未收录 (无法识别具体品牌)"
+        }
+    }
 
     # 驱动版本与 NVIDIA 易读版本号换算 (例如 32.0.16.1742 -> NVIDIA 617.42)
     $drvVer = if ($vc.DriverVersion) { [string]$vc.DriverVersion } elseif ($matchedReg) { $matchedReg.DriverVer } else { "未知" }
@@ -1332,6 +1438,9 @@ foreach ($wm in $wmiMonIds) {
     $vendorDisplay = if ($mfgCode -and $EdidVendorMap.ContainsKey($mfgCode)) { "$($EdidVendorMap[$mfgCode]) [$mfgCode]" }
                      elseif ($mfgCode) { "厂商代码 [$mfgCode]" }
                      else { "未知面板厂商" }
+    if ($mfgCode -and -not $EdidVendorMap.ContainsKey($mfgCode) -and -not $IsVirtualMachine) {
+        Add-Unrecognized -Category "显示器/屏幕面板" -Name $(if ($friendly) { $friendly } elseif ($panelModelStr) { $panelModelStr } else { "${mfgCode}${prodCode}" }) -Identifiers "EDID=${mfgCode}${prodCode}; Panel=$panelModelStr" -Missing "EDID 厂商代码 $mfgCode 未收录"
+    }
 
     $dispTitle = if ($friendly) { $friendly } elseif ($panelModelStr) { $panelModelStr } elseif ($mfgCode -or $prodCode) { "${mfgCode}${prodCode}" } else { "显示器 #$monIdx" }
     $dateStr   = if ($yr -gt 1995) { "${yr} 年第 ${wk} 周" } else { "-" }
@@ -1427,6 +1536,9 @@ foreach ($st in $rawRamSticks) {
     }
 
     $brandInfo  = Get-MemoryBrandInfo -ManufacturerRaw $mfgTrim -PartNumberRaw $pnTrim -JedecHex $jedecHex
+    if (-not $brandInfo.IsKnown -and $brandInfo.Tier -ne 3 -and -not $IsVirtualMachine) {
+        Add-Unrecognized -Category "内存条 (RAM)" -Name "$mfgTrim $pnTrim" -Identifiers "Manufacturer=$mfgTrim; PartNumber=$pnTrim; JEDEC=$jedecHex; Type=$memTypeCode" -Missing "内存厂商/料号未收录于品牌库"
+    }
     $ratedSpeed = if ($st.Speed) { [int]$st.Speed } else { 0 }
     $currSpeed  = if ($st.ConfiguredClockSpeed) { [int]$st.ConfiguredClockSpeed } else { $ratedSpeed }
     $voltMv     = if ($st.ConfiguredVoltage) { [int]$st.ConfiguredVoltage } else { 0 }
@@ -1767,6 +1879,18 @@ foreach ($dIdx in $diskIndices) {
     $ctrlInfo = if ($venHex) { Get-NvmeControllerInfo -VenHex $venHex -DevHex $devHex -SubsysHex $subsysHex -DriverService $parentService } else { $null }
     $brandCls = Get-DiskBrandClassification -Model $model -BusType $busType -MediaType $mediaType -CtrlInfo $ctrlInfo -IsVm $IsVirtualMachine
 
+    if ((-not $isUsb -or $IncludeUsb) -and -not $brandCls.IsVirtual -and -not $IsVirtualMachine) {
+        $diskIds = "Model=$model; FW=$fwVer; Bus=$busType; PCI=VEN_$venHex DEV_$devHex SUBSYS_$subsysHex"
+        if ($brandCls.IsUnknown) {
+            Add-Unrecognized -Category "存储 (SSD/HDD)" -Name $model -Identifiers $diskIds -Missing "硬盘型号未收录于品牌梯队库"
+        }
+        if ($ctrlInfo -and $ctrlInfo.IsVendorKnown -eq $false) {
+            Add-Unrecognized -Category "存储主控" -Name $model -Identifiers $diskIds -Missing "NVMe 主控厂商代码 0x$venHex 未收录"
+        } elseif ($ctrlInfo -and $ctrlInfo.IsChipKnown -eq $false) {
+            Add-Unrecognized -Category "存储主控" -Name $model -Identifiers $diskIds -Missing "主控厂商已知，但芯片型号代码 0x$devHex 未收录"
+        }
+    }
+
     $isUfsOrEmmc = ($busType -in @("UFS", "SD", "MMC", "SCM") -or $parentService -in @("ufs", "sdbus") -or $pnpId -match "\\UFS\\|VEN_UFS|SD\\DISK" -or $brandCls.Category -match "UFS/eMMC")
     if ($isUfsOrEmmc) { $mediaType = "UFS/eMMC"; if ($busType -in @("SCSI", "Unknown", "SCM")) { $busType = "UFS/eMMC 板载总线" } }
     if ($smartSource -match "NVMe") { $mediaType = "SSD"; $busType = "NVMe" }
@@ -1802,9 +1926,12 @@ foreach ($dIdx in $diskIndices) {
         $flags.Add("虚拟机虚拟磁盘设备。")
         $verdictText = "虚拟化磁盘 (正常)"
     } else {
-        if ($brandCls.IsKnownBad -or $brandCls.Tier -eq 3) {
+        if ($brandCls.IsKnownBad) {
             $level = "BAD"
             $flags.Add("品牌/型号风险：识别为 [$($brandCls.BrandName)]，属于三线低价白牌或非主流贴牌阵营，普遍存在颗粒混用（白片/自封降级片）与固件维护缺失风险。")
+        } elseif ($brandCls.IsUnknown) {
+            $level = "WARN"
+            $flags.Add("未收录型号：[$model] 暂未收录于品牌梯队库。「未收录」不等于「不靠谱」，请结合下方主控、序列号与 SMART 指标综合判断，并欢迎通过报告末尾的「未收录硬件反馈」提交该型号。")
         } elseif ($brandCls.Tier -eq 2) {
             $flags.Add("品牌定位：识别为 [$($brandCls.BrandName)]，属主流第三方模组正规品牌。")
         } else {
@@ -1903,7 +2030,11 @@ foreach ($dIdx in $diskIndices) {
             $verdictText = "不靠谱 / 高风险预警"
             if ($advices.Count -eq 0) { $advices.Add("切勿将唯一的重要资料仅存于该盘，请立即开启云同步或异地备份；主力系统盘建议更换为致态、铠侠、三星、西数、海力士等一线原厂固态。") }
         } elseif ($level -eq "WARN") {
-            $verdictText = "一般 / 存在需留意项"
+            if ($brandCls.IsUnknown -and (-not $isDummyDiskSn) -and (-not $pcieLaneDrop) -and $driveResetEvents.Count -eq 0) {
+                $verdictText = "待收录型号 (底层指标正常，欢迎反馈)"
+            } else {
+                $verdictText = "一般 / 存在需留意项"
+            }
             if ($advices.Count -eq 0) { $advices.Add("建议定期备份重要数据并关注 SMART 状态。") }
         } else {
             $verdictText = "靠谱 (品牌正规且健康良好)"
@@ -2023,6 +2154,12 @@ foreach ($nic in $rawNics) {
         }
     }
 
+    if ($nNote -eq "主流正规网络控制器。" -and -not $IsVirtualMachine -and
+        $nName -notmatch "Realtek|Intel|Killer|Qualcomm|Atheros|MediaTek|Broadcom|Marvell|Aquantia|Mellanox|ASIX|Microsoft|Apple|Ralink|TP-Link|Netgear|D-Link|ASUS|Huawei|Xiaomi|Cypress|Samsung|Hyper-V|VirtIO") {
+        $nicHwId = if ($nPnp -match "^[A-Z]+\\([^\\]+)") { $Matches[1] } else { $nPnp }
+        Add-Unrecognized -Category "网卡 ($nType)" -Name $nName -Identifiers "HWID=$nicHwId" -Missing "网卡芯片厂商/型号未收录"
+    }
+
     $NetworkResults += [PSCustomObject]@{
         Type   = $nType
         Name   = $nName
@@ -2063,14 +2200,21 @@ foreach ($au in $audioPnps) {
     $codecNote = "数字音频或外置音频设备"
     if ($auId -match "(?:HDAUDIO|INTELAUDIO).*VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})") {
         $ck = "$($Matches[1]):$($Matches[2])"
+        $codecVen = $Matches[1]; $codecDev = $Matches[2]
+        $codecVendorNames = @{ "14F1" = "Conexant / Synaptics"; "1013" = "Cirrus Logic"; "111D" = "IDT"; "8384" = "SigmaTel / IDT"; "1106" = "VIA"; "17AA" = "Lenovo OEM"; "1AEC" = "Wolfson"; "11D4" = "Analog Devices"; "434D" = "C-Media" }
         if ($HdaCodecMap.ContainsKey($ck)) {
             $codecNote = "解码真实声卡芯片：$($HdaCodecMap[$ck])"
-        } elseif ($Matches[1] -eq "10EC") {
-            $codecNote = "解码真实声卡芯片：Realtek ALC$($Matches[2].TrimStart('0')) 系列板载声卡"
-        } elseif ($Matches[1] -in @("10DE", "1002", "8086")) {
+        } elseif ($codecVen -eq "10EC") {
+            $codecNote = "解码真实声卡芯片：Realtek ALC$($codecDev.TrimStart('0')) 系列板载声卡"
+            Add-Unrecognized -Category "声卡芯片" -Name $auName -Identifiers "HDA VEN_$codecVen DEV_$codecDev" -Missing "Realtek Codec 型号代码未收录 (已按编号推测为 ALC$($codecDev.TrimStart('0')))"
+        } elseif ($codecVen -in @("10DE", "1002", "8086")) {
             $codecNote = "显卡 HDMI / DisplayPort 数字音频输出通道"
+        } elseif ($codecVendorNames.ContainsKey($codecVen)) {
+            $codecNote = "解码真实声卡芯片：$($codecVendorNames[$codecVen]) Codec (DEV $codecDev)"
+            Add-Unrecognized -Category "声卡芯片" -Name $auName -Identifiers "HDA VEN_$codecVen DEV_$codecDev" -Missing "Codec 具体型号未收录"
         } else {
             $codecNote = "HD Audio Codec ($ck)"
+            Add-Unrecognized -Category "声卡芯片" -Name $auName -Identifiers "HDA VEN_$codecVen DEV_$codecDev" -Missing "Codec 厂商代码 0x$codecVen 未收录"
         }
     } elseif ($auId -match "^USB\\") {
         # 部分高端主板 (如 ALC4080/4082) 走内部 USB 总线
@@ -2239,11 +2383,74 @@ $PlatformSummary = [PSCustomObject]@{
 }
 
 # ============================================================================
+# 未收录硬件反馈：生成脱敏反馈文本与预填 GitHub Issue 链接
+# (仅包含型号/硬件 ID/固件等公开规格信息，不含序列号、主机名、用户名)
+# ============================================================================
+
+function ConvertTo-MdCell {
+    param([AllowNull()][string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return "-" }
+    return ($Text -replace "[\r\n]+", " " -replace "\|", "/").Trim()
+}
+
+function Build-FeedbackMarkdown {
+    param([object[]]$Items, [int]$TotalCount, [string]$EnvLine)
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine("**运行环境**：$EnvLine")
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("| # | 类别 | 设备名称 | 硬件标识 | 未命中原因 |")
+    [void]$sb.AppendLine("|---|---|---|---|---|")
+    $i = 0
+    foreach ($it in $Items) {
+        $i++
+        [void]$sb.AppendLine("| $i | $(ConvertTo-MdCell $it.Category) | $(ConvertTo-MdCell $it.Name) | ``$(ConvertTo-MdCell $it.Identifiers)`` | $(ConvertTo-MdCell $it.Missing) |")
+    }
+    if ($Items.Count -lt $TotalCount) {
+        [void]$sb.AppendLine("")
+        [void]$sb.AppendLine("> 链接长度有限，仅预填前 $($Items.Count) / $TotalCount 项；完整清单请粘贴本地生成的「未收录硬件反馈_*.md」文件内容。")
+    }
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("> 由 $ToolName v$ToolVersion 自动生成，已脱敏：不含任何序列号、主机名或用户信息。")
+    return $sb.ToString()
+}
+
+$FeedbackEnvLine  = "工具版本 v$ToolVersion | $osCaption | 架构 $hostArch | $deviceFormText"
+$FeedbackText     = ""
+$FeedbackIssueUrl = ""
+if ($UnrecognizedItems.Count -gt 0) {
+    $unrecArray = $UnrecognizedItems.ToArray()
+    $FeedbackText = Build-FeedbackMarkdown -Items $unrecArray -TotalCount $unrecArray.Length -EnvLine $FeedbackEnvLine
+
+    $firstItem = $unrecArray[0]
+    $issueTitle = "[硬件库] $($firstItem.Category)：$($firstItem.Name)"
+    if ($unrecArray.Length -gt 1) { $issueTitle += " 等 $($unrecArray.Length) 项" }
+    if ($issueTitle.Length -gt 90) { $issueTitle = $issueTitle.Substring(0, 90) + "…" }
+
+    # GitHub 对 URL 长度有限制 (约 8KB)，逐步减少预填条目直至长度合规
+    $takeCount = $unrecArray.Length
+    while ($takeCount -ge 1) {
+        $bodyMd = Build-FeedbackMarkdown -Items @($unrecArray | Select-Object -First $takeCount) -TotalCount $unrecArray.Length -EnvLine $FeedbackEnvLine
+        $candidate = "$RepoUrl/issues/new?template=hardware-unrecognized.yml" +
+                     "&title=" + [Uri]::EscapeDataString($issueTitle) +
+                     "&environment=" + [Uri]::EscapeDataString($FeedbackEnvLine) +
+                     "&hardware=" + [Uri]::EscapeDataString($bodyMd)
+        if ($candidate.Length -le 7000 -or $takeCount -eq 1) {
+            $FeedbackIssueUrl = $candidate
+            break
+        }
+        $takeCount--
+    }
+    if ($FeedbackIssueUrl.Length -gt 7000) {
+        $FeedbackIssueUrl = "$RepoUrl/issues/new?template=hardware-unrecognized.yml&title=" + [Uri]::EscapeDataString($issueTitle)
+    }
+}
+
+# ============================================================================
 # 生成一键复制用的全机纯文本报告摘要
 # ============================================================================
 
 $sbText = New-Object System.Text.StringBuilder
-[void]$sbText.AppendLine("【Windows 全硬件真伪与靠谱度深度体检摘要 v2.0】")
+[void]$sbText.AppendLine("【$ToolName v$ToolVersion —— Windows 全硬件真伪与靠谱度深度体检摘要】")
 [void]$sbText.AppendLine("检测时间: $($PlatformSummary.InspectTime) | 主机: $($PlatformSummary.ComputerName) | 形态: $($PlatformSummary.DeviceForm)")
 [void]$sbText.AppendLine("操作系统: $($PlatformSummary.OS) | 启动/安全: $($PlatformSummary.FirmwareMode) / 安全启动 $($PlatformSummary.SecureBoot) / $($PlatformSummary.TpmStatus)")
 [void]$sbText.AppendLine("------------------------------------------------------------")
@@ -2276,6 +2483,7 @@ if ($BatteryResults.Count -gt 0) {
     foreach ($b in $BatteryResults) { [void]$sbText.AppendLine("▶ 8. 电池健康度: $($b.Name) | 设计 $($b.DesignCap) / 满充 $($b.FullChargeCap) | $($b.HealthText) | 循环 $($b.Cycles)") }
 }
 [void]$sbText.AppendLine("▶ 9. 供电稳定性与设备管理器异常: 近90天意外断电(ID 41) $($KernelPower41.Count) 次 | 蓝屏 $BsodCount90d 次 | 设备管理器异常硬件 $($FaultyPnpDevices.Count) 个")
+[void]$sbText.AppendLine("▶ 10. 未收录硬件: $($UnrecognizedItems.Count) 项$(if ($UnrecognizedItems.Count -gt 0) { ' (已生成脱敏反馈清单，欢迎提交至 ' + $RepoUrl + '/issues)' } else { ' (全部硬件均已被信息库识别)' })")
 $PlainSummaryText = $sbText.ToString()
 
 # ============================================================================
@@ -2383,6 +2591,24 @@ if ($FaultyPnpDevices.Count -gt 0) {
     Write-Host "  [设备管理器] 全机所有 PnP 硬件驱动状态均正常 (0 个感叹号 / 0 个未知设备)" -ForegroundColor Green
 }
 
+if (-not $NoFeedback) {
+    Write-Host ""
+    Write-Host "────────────────── 【7. 未收录硬件反馈 (帮助更新信息库)】 ──────────────" -ForegroundColor Cyan
+    if ($UnrecognizedItems.Count -gt 0) {
+        Write-Host "  检出 $($UnrecognizedItems.Count) 项新型或暂未收录的硬件标识（「未收录」≠「不靠谱」，多为新上市型号或冷门 OEM 料号）：" -ForegroundColor Yellow
+        $ui = 0
+        foreach ($u in $UnrecognizedItems) {
+            $ui++
+            Write-Host "    $ui. [$($u.Category)] $($u.Name)" -ForegroundColor White
+            Write-Host "       标识: $($u.Identifiers)" -ForegroundColor Gray
+            Write-Host "       原因: $($u.Missing)" -ForegroundColor Gray
+        }
+        Write-Host "  反馈方式: 在即将打开的 HTML 报告第 8 节点击「一键提交到 GitHub Issue (自动预填脱敏信息)」或复制反馈文本提交至 $RepoUrl/issues" -ForegroundColor Cyan
+    } else {
+        Write-Host "  全部核心硬件均已命中内置特征库 (v$ToolVersion / KB $KbDate)，无需额外反馈。" -ForegroundColor Green
+    }
+}
+
 # ============================================================================
 # 导出 JSON 与全硬件交互式离线 HTML 仪表盘报告
 # ============================================================================
@@ -2393,7 +2619,9 @@ $safeHost = ($env:COMPUTERNAME -replace '[^\w\-]', '_')
 if ($ExportJson) {
     $jsonFile = Join-Path $OutputDir "硬件体检数据_${safeHost}_${timestampTag}.json"
     $exportObj = [PSCustomObject]@{
-        Version          = "2.0"
+        Version          = $ToolVersion
+        Tool             = $ToolName
+        Repository       = $RepoUrl
         GlobalLevel      = $GlobalLevel
         Platform         = $PlatformSummary
         Processor        = $CpuSummaryObj
@@ -2408,6 +2636,7 @@ if ($ExportJson) {
         Features         = $FeatureDevices
         Batteries        = $BatteryResults
         FaultyPnpDevices = $FaultyPnpDevices
+        Unrecognized     = $UnrecognizedItems.ToArray()
         PowerAndEvents   = [PSCustomObject]@{
             EventLogReadable = $EventReadOk
             KernelPower41_90d= $KernelPower41.Count
@@ -2594,19 +2823,97 @@ if (-not $NoHtml) {
     $cpuLis   = ($CpuSummaryObj.Findings | ForEach-Object { "<li>$(ConvertTo-HtmlSafe $_)</li>" }) -join ""
     $pwrLis   = ($PowerStabilityNotes | ForEach-Object { "<li>$(ConvertTo-HtmlSafe $_)</li>" }) -join ""
 
+    # 构建全机脱敏硬件特征快照 (不含任何序列号、主机名与用户名，供提交新型号或修正误判)
+    $fpSb = New-Object System.Text.StringBuilder
+    [void]$fpSb.AppendLine("### 脱敏硬件特征码快照 ($ToolName v$ToolVersion / KB $KbDate)")
+    [void]$fpSb.AppendLine("- **系统与架构**: $($PlatformSummary.OS) | $($PlatformSummary.DeviceForm)")
+    [void]$fpSb.AppendLine("- **主板与整机**: Board=$($PlatformSummary.Motherboard) | System=$($PlatformSummary.SystemModel) | BIOS=$($PlatformSummary.BIOS)")
+    [void]$fpSb.AppendLine("- **处理器/NPU**: CPU=$($CpuSummaryObj.Name) (Microcode=$($CpuSummaryObj.Microcode)) | NPU=$($CpuSummaryObj.Npu)")
+    foreach ($g in $GpuResults) {
+        $gHwShort = if ($g.PnpId -match "(VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}(?:&SUBSYS_[0-9A-F]{8})?)") { $Matches[1] } else { $g.PnpId }
+        [void]$fpSb.AppendLine("- **显卡 #$($g.Index)**: $($g.Name) | VRAM=$($g.VramText) | PCI=$gHwShort")
+    }
+    foreach ($m in $MonitorResults) {
+        [void]$fpSb.AppendLine("- **显示器 #$($m.Index)**: $($m.Name) | PanelCode=$($m.PanelCode) | Vendor=$($m.Vendor)")
+    }
+    foreach ($r in $RamResults) {
+        [void]$fpSb.AppendLine("- **内存 [$($r.Slot)]**: $($r.CapacityText) $($r.MemoryType)-$($r.CurrentSpeed) | Mfg=$($r.ManufacturerRaw) | PN=$($r.PartNumberRaw)")
+    }
+    foreach ($d in $DiskResults) {
+        [void]$fpSb.AppendLine("- **存储 #$($d.Index)**: Model=$($d.Model) | Bus=$($d.BusType) | FW=$($d.Firmware) | Subsys=$($d.SubsysHex) | Ctrl=$($d.Controller)")
+    }
+    foreach ($n in $NetworkResults) {
+        [void]$fpSb.AppendLine("- **网络 [$($n.Type)]**: $($n.Name)")
+    }
+    foreach ($a in $AudioResults) {
+        [void]$fpSb.AppendLine("- **音频**: $($a.Name) | $($a.Detail)")
+    }
+    $FullFingerprintText = $fpSb.ToString()
+
+    $feedbackNavHtml = ""
+    $feedbackSectionHtml = ""
+    if (-not $NoFeedback) {
+        $feedbackNavHtml = "<a class='nav-pill' href='#sec-feedback'>8. 新硬件反馈 ($($UnrecognizedItems.Count))</a>"
+        $manualIssueUrl = "$RepoUrl/issues/new?template=hardware-unrecognized.yml&environment=" + [Uri]::EscapeDataString($FeedbackEnvLine)
+        if ($UnrecognizedItems.Count -gt 0) {
+            $uRows = ""
+            $uIdx = 0
+            foreach ($u in $UnrecognizedItems) {
+                $uIdx++
+                $uRows += "<tr><td>$uIdx</td><td><strong>$(ConvertTo-HtmlSafe $u.Category)</strong></td><td>$(ConvertTo-HtmlSafe $u.Name)</td><td><code>$(ConvertTo-HtmlSafe $u.Identifiers)</code></td><td>$(ConvertTo-HtmlSafe $u.Missing)</td></tr>"
+            }
+            $feedbackSectionHtml = @"
+    <div id="sec-feedback" class="section-title"><span>八、未收录/新型硬件识别与信息库更新反馈</span><span class="badge badge-info">待收录 $($UnrecognizedItems.Count) 项</span></div>
+    <div class="card">
+        <div class="info-box">
+            <strong>重要说明：「未收录」不代表「山寨或不靠谱」！</strong><br>
+            硬件市场持续迭代，新近发布的处理器/显卡/主控芯片、企业级部件或品牌机专属 OEM 料号可能尚未录入当前本地特征库（v$(ConvertTo-HtmlSafe $ToolVersion) / KB $(ConvertTo-HtmlSafe $KbDate)）。请结合各模块的底层健康指标（如 SMART <code>0E=0</code>、唯一序列号、零报错日志）判断实际品质，并欢迎一键提交脱敏特征码帮助我们更新题库！
+        </div>
+        <div style="overflow-x:auto; margin-top:12px;">
+            <table>
+                <thead><tr><th style="width:45px">#</th><th style="width:140px">硬件类别</th><th>检测到的设备名称</th><th>底层硬件标识 (已脱敏)</th><th>未命中原因</th></tr></thead>
+                <tbody>$uRows</tbody>
+            </table>
+        </div>
+        <div class="action-row">
+            <a class="action-btn primary" href="$(ConvertTo-HtmlSafe $FeedbackIssueUrl)" target="_blank" rel="noopener">一键提交到 GitHub Issue（自动预填脱敏信息）</a>
+            <button class="action-btn" onclick="copyById('unrecFeedbackMd', this, '已复制脱敏反馈 Markdown！')">复制未收录硬件反馈 Markdown</button>
+            <button class="action-btn" onclick="copyById('fullFingerprintMd', this, '已复制全机脱敏特征快照！')">复制全机脱敏硬件特征快照</button>
+        </div>
+    </div>
+"@
+        } else {
+            $feedbackSectionHtml = @"
+    <div id="sec-feedback" class="section-title"><span>八、未收录/新型硬件识别与信息库更新反馈</span><span class="badge badge-good">100% 已识别</span></div>
+    <div class="card">
+        <div>当前内置硬件特征库（<strong>v$(ConvertTo-HtmlSafe $ToolVersion) / KB $(ConvertTo-HtmlSafe $KbDate)</strong>）已全部识别本机核心硬件品牌与主控，无未知新型号。若未来在新款电脑上遇到未收录硬件，此处会自动生成脱敏特征清单；如发现某型号归类有误，也可展开下方脱敏特征码提交修正：</div>
+        <details style="margin-top:10px;">
+            <summary style="cursor:pointer; font-weight:600; color:#1d4ed8; font-size:13px;">展开本机脱敏硬件特征码快照（不含序列号与主机名，供反馈修正或扩充题库）</summary>
+            <pre class="fp-pre">$(ConvertTo-HtmlSafe $FullFingerprintText)</pre>
+            <div class="action-row">
+                <a class="action-btn primary" href="$(ConvertTo-HtmlSafe $manualIssueUrl)" target="_blank" rel="noopener">前往 GitHub Issues 提交信息库补充/修正</a>
+                <button class="action-btn" onclick="copyById('fullFingerprintMd', this, '已复制全机脱敏特征快照！')">复制脱敏硬件特征快照</button>
+            </div>
+        </details>
+    </div>
+"@
+        }
+    }
+
     $htmlContent = @"
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Windows 全硬件真伪与靠谱度深度体检报告 v2.0 - $(ConvertTo-HtmlSafe $PlatformSummary.ComputerName)</title>
+<title>$(ConvertTo-HtmlSafe $ToolName) v$(ConvertTo-HtmlSafe $ToolVersion) 硬件深度体检报告 - $(ConvertTo-HtmlSafe $PlatformSummary.ComputerName)</title>
 <style>
     :root {
         --bg: #f1f5f9; --card: #ffffff; --text: #0f172a; --muted: #64748b; --border: #e2e8f0;
         --good-bg: #dcfce7; --good-fg: #166534; --good-bd: #86efac;
         --warn-bg: #fef9c3; --warn-fg: #854d0e; --warn-bd: #fde047;
         --bad-bg:  #fee2e2; --bad-fg:  #991b1b; --bad-bd:  #fca5a5;
+        --info-bg: #dbeafe; --info-fg: #1e40af; --info-bd: #93c5fd;
     }
     * { box-sizing: border-box; }
     body { margin: 0; padding: 20px 14px 50px; font-family: -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); line-height: 1.55; }
@@ -2624,7 +2931,15 @@ if (-not $NoHtml) {
     .badge-good, .banner.badge-good { background: var(--good-bg); color: var(--good-fg); border-color: var(--good-bd); }
     .badge-warn, .banner.badge-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
     .badge-bad,  .banner.badge-bad  { background: var(--bad-bg);  color: var(--bad-fg);  border-color: var(--bad-bd); }
+    .badge-info  { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-bd); }
     .badge-neutral { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
+    .info-box { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; border-radius: 8px; padding: 11px 15px; font-size: 13px; }
+    .action-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+    .action-btn { display: inline-block; background: #f8fafc; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 14px; font-size: 12.8px; font-weight: 600; cursor: pointer; text-decoration: none; }
+    .action-btn:hover { background: #e2e8f0; }
+    .action-btn.primary { background: #2563eb; color: #fff; border-color: #1d4ed8; }
+    .action-btn.primary:hover { background: #1d4ed8; }
+    .fp-pre { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 12px; overflow-x: auto; white-space: pre-wrap; margin: 10px 0 4px; }
     .overview-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 14px; }
     .ov-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
     .ov-lbl { font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 5px; }
@@ -2657,17 +2972,17 @@ if (-not $NoHtml) {
     .ev-title { font-size: 12px; font-weight: 700; color: #991b1b; margin-bottom: 4px; }
     .mini-table th, .mini-table td { padding: 5px 8px; font-size: 11.8px; }
     .footer { margin-top: 26px; text-align: center; font-size: 12px; color: var(--muted); }
-    textarea#plainSummary { position: fixed; left: -9999px; top: -9999px; }
+    textarea.hidden-copy { position: fixed; left: -9999px; top: -9999px; }
 </style>
 </head>
 <body>
 <div class="container">
     <div class="header">
         <div>
-            <h1>Windows 全硬件真伪、健康度与靠谱度深度体检报告 v2.0</h1>
-            <div class="meta">主机：$(ConvertTo-HtmlSafe $PlatformSummary.ComputerName) &nbsp;|&nbsp; 形态：$(ConvertTo-HtmlSafe $PlatformSummary.DeviceForm) &nbsp;|&nbsp; 时间：$(ConvertTo-HtmlSafe $PlatformSummary.InspectTime) &nbsp;|&nbsp; $(if($IsAdmin){'管理员完整模式'}else{'标准用户模式'})</div>
+            <h1>$(ConvertTo-HtmlSafe $ToolName) v$(ConvertTo-HtmlSafe $ToolVersion) —— 全硬件真伪与靠谱度深度体检报告</h1>
+            <div class="meta">主机：$(ConvertTo-HtmlSafe $PlatformSummary.ComputerName) &nbsp;|&nbsp; 形态：$(ConvertTo-HtmlSafe $PlatformSummary.DeviceForm) &nbsp;|&nbsp; 时间：$(ConvertTo-HtmlSafe $PlatformSummary.InspectTime) &nbsp;|&nbsp; $(if($IsAdmin){'管理员完整模式'}else{'标准用户模式'}) &nbsp;|&nbsp; 特征库：KB $(ConvertTo-HtmlSafe $KbDate)</div>
         </div>
-        <button class="copy-btn" onclick="copyReport(this)">一键复制全机体检摘要（发帖 / 维权）</button>
+        <button class="copy-btn" onclick="copyById('plainSummary', this, '已复制全机体检摘要！')">一键复制全机体检摘要（发帖 / 维权）</button>
     </div>
 
     <div class="nav-bar">
@@ -2678,6 +2993,7 @@ if (-not $NoHtml) {
         <a class="nav-pill" href="#sec-net">5. 网卡与声卡</a>
         <a class="nav-pill" href="#sec-pwr">6. 电池与电源稳定性</a>
         <a class="nav-pill" href="#sec-pnp">7. 设备管理器异常雷达</a>
+        $feedbackNavHtml
     </div>
 
     <div class="banner $globalCls">综合体检结论：$globalBannerText</div>
@@ -2765,19 +3081,24 @@ if (-not $NoHtml) {
     <div id="sec-pnp" class="section-title"><span>七、设备管理器全局故障与感叹号硬件雷达</span></div>
     $pnpSectionHtml
 
+    $feedbackSectionHtml
+
     <div class="footer">
-        纯本地离线生成 · 零隐私上传 · 全面兼容 Windows 10 / Windows 11 (x86 / x64 / ARM64) 全平台硬件
+        $(ConvertTo-HtmlSafe $ToolName) v$(ConvertTo-HtmlSafe $ToolVersion) (KB $(ConvertTo-HtmlSafe $KbDate)) · 纯本地离线生成 · 零后台上传 · 兼容 Windows 10 / Windows 11 (x86 / x64 / ARM64) · <a href="$(ConvertTo-HtmlSafe $RepoUrl)" target="_blank" rel="noopener" style="color:#2563eb;text-decoration:none;">GitHub 项目主页</a>
     </div>
 </div>
-<textarea id="plainSummary">$(ConvertTo-HtmlSafe $PlainSummaryText)</textarea>
+<textarea id="plainSummary" class="hidden-copy">$(ConvertTo-HtmlSafe $PlainSummaryText)</textarea>
+<textarea id="unrecFeedbackMd" class="hidden-copy">$(ConvertTo-HtmlSafe $FeedbackText)</textarea>
+<textarea id="fullFingerprintMd" class="hidden-copy">$(ConvertTo-HtmlSafe $FullFingerprintText)</textarea>
 <script>
-function copyReport(btn) {
-    var ta = document.getElementById('plainSummary');
+function copyById(id, btn, okMsg) {
+    var ta = document.getElementById(id);
+    if (!ta) return;
     ta.select();
     try {
         if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(ta.value); }
         else { document.execCommand('copy'); }
-        var old = btn.innerText; btn.innerText = '已复制全机体检摘要！';
+        var old = btn.innerText; btn.innerText = okMsg || '已复制！';
         setTimeout(function(){ btn.innerText = old; }, 2200);
     } catch (e) { alert('复制失败，请手动复制'); }
 }
