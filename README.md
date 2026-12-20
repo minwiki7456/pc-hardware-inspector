@@ -54,9 +54,9 @@ irm https://raw.githubusercontent.com/minwiki7456/pc-hardware-inspector/main/get
 
 | 发布文件名 | 适用场景与操作方式 |
 | :--- | :--- |
-| **`一键硬件体检_单文件便携版.cmd`** | **最推荐**：真正独立的单文件，拷入 U 盘或通过聊天工具发到目标电脑上**直接双击**即可运行，报告生成在同一目录（若 U 盘只读则自动保存到桌面）。 |
-| **`PC-Hardware-Inspector-Portable.cmd`** | 与上方中文单文件版内容完全一致，采用纯英文文件名，便于英文版系统或通过 `curl.exe -LO` 命令行下载。 |
-| **`PC-Hardware-Inspector-v1.0.0.zip`** | 完整离线压缩包，包含单文件便携版、模块化 `.bat` + `.ps1`、完整说明文档 `README.md` 与 `LICENSE`。 |
+| **`PC-Hardware-Inspector-Portable.cmd`** | **最推荐**：真正独立的单文件便携版，拷入 U 盘或通过聊天工具发到目标电脑上**直接双击**即可运行，报告生成在同一目录（若 U 盘只读则自动保存到桌面）。 |
+| **`PC-Hardware-Inspector-v1.0.0.zip`** | 完整离线压缩包，内含中文名 **`一键硬件体检_单文件便携版.cmd`**、模块化 `.bat` + `.ps1`、完整说明文档 `README.md` 与 `LICENSE`。 |
+| **`HardwareInspector.ps1`** | 独立 PowerShell 核心引擎脚本，供 `get.ps1` 在线加速拉取及命令行批量自动化调用。 |
 | **`SHA256SUMS.txt`** | 所有发布产物的 SHA-256 校验值，可通过 `Get-FileHash <文件> -Algorithm SHA256` 校验完整性。 |
 
 > **U 盘验机贴心设计**：工具默认会自动识别并跳过外置 USB 移动存储设备的靠谱度评分，因此直接插着体检 U 盘双击运行，**不会把你自己的 U 盘误算进被测电脑的硬盘评分中**（如需一并检测外置移动固态，可加 `-IncludeUsb` 参数）。

@@ -171,14 +171,12 @@ if (-not [string]::IsNullOrWhiteSpace($ReleaseOutDir)) {
     }
     New-Item -ItemType Directory -Path $outFull -Force | Out-Null
 
-    $cnCmdOut  = Join-Path $outFull "一键硬件体检_单文件便携版.cmd"
     $enCmdOut  = Join-Path $outFull "PC-Hardware-Inspector-Portable.cmd"
     $ps1Out    = Join-Path $outFull "HardwareInspector.ps1"
     $zipName   = "PC-Hardware-Inspector-v${toolVer}.zip"
     $zipOut    = Join-Path $outFull $zipName
     $shaOut    = Join-Path $outFull "SHA256SUMS.txt"
 
-    Copy-Item -LiteralPath $singleCmdPath -Destination $cnCmdOut -Force
     Copy-Item -LiteralPath $singleCmdPath -Destination $enCmdOut -Force
     Copy-Item -LiteralPath $ps1Path       -Destination $ps1Out   -Force
 
@@ -194,7 +192,7 @@ if (-not [string]::IsNullOrWhiteSpace($ReleaseOutDir)) {
     Remove-Item -LiteralPath $stageDir -Recurse -Force
 
     $shaLines = @()
-    foreach ($artifact in @($cnCmdOut, $enCmdOut, $ps1Out, $zipOut)) {
+    foreach ($artifact in @($enCmdOut, $ps1Out, $zipOut)) {
         $h = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
         $fn = [System.IO.Path]::GetFileName($artifact)
         $shaLines += "$h  $fn"
