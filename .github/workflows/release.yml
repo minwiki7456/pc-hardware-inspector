@@ -51,7 +51,7 @@ jobs:
           Copy-Item -LiteralPath ".\dist\PC-Hardware-Inspector-Portable.cmd" -Destination $cmdCopy -Force
           & cmd.exe /c "`"$cmdCopy`""
           if ($LASTEXITCODE -ne 0) { throw "Compiled portable .cmd failed with exit code $LASTEXITCODE" }
-          $reports = @(Get-ChildItem -Path $testDir -Filter "*.html")
+          $reports = @(Get-ChildItem -Path $testDir -Filter "HardwareReport_*.html")
           if ($reports.Count -lt 1 -or $reports[0].Length -lt 8192) {
             throw "Compiled portable .cmd did not produce a valid HTML report!"
           }
@@ -80,7 +80,7 @@ jobs:
           | 文件名 | 适用场景与说明 |
           | :--- | :--- |
           | **`PC-Hardware-Inspector-Portable.cmd`** | **最推荐**：真正独立的单文件便携版，拷入 U 盘或发给他人**直接双击即用**，零依赖 |
-          | **`PC-Hardware-Inspector-v__VER__.zip`** | 完整离线压缩包（内含中文名 `一键硬件体检_单文件便携版.cmd`、模块化 `.bat` + `.ps1`、`README.md` 与 `LICENSE`） |
+          | **`PC-Hardware-Inspector-v__VER__.zip`** | 完整离线压缩包（内含单文件版 `PC-Hardware-Inspector-Portable.cmd`、模块化 `Run-Inspector.bat` + `HardwareInspector.ps1`、`get.ps1`、`README.md` 与 `LICENSE`） |
           | **`HardwareInspector.ps1`** | 独立 PowerShell 核心引擎脚本（供 `get.ps1` 在线加速拉取及技术人员批量自动化调用） |
           | **`SHA256SUMS.txt`** | 发布产物的 SHA-256 完整性校验表 |
 

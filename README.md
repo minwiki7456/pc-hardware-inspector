@@ -55,7 +55,7 @@ irm https://raw.githubusercontent.com/minwiki7456/pc-hardware-inspector/main/get
 | 发布文件名 | 适用场景与操作方式 |
 | :--- | :--- |
 | **`PC-Hardware-Inspector-Portable.cmd`** | **最推荐**：真正独立的单文件便携版，拷入 U 盘或通过聊天工具发到目标电脑上**直接双击**即可运行，报告生成在同一目录（若 U 盘只读则自动保存到桌面）。 |
-| **`PC-Hardware-Inspector-v1.0.0.zip`** | 完整离线压缩包，内含中文名 **`一键硬件体检_单文件便携版.cmd`**、模块化 `.bat` + `.ps1`、完整说明文档 `README.md` 与 `LICENSE`。 |
+| **`PC-Hardware-Inspector-v1.0.1.zip`** | 完整离线压缩包，内含单文件版 `PC-Hardware-Inspector-Portable.cmd`、模块化 `Run-Inspector.bat` + `HardwareInspector.ps1`、`get.ps1`、完整说明文档 `README.md` 与 `LICENSE`。 |
 | **`HardwareInspector.ps1`** | 独立 PowerShell 核心引擎脚本，供 `get.ps1` 在线加速拉取及命令行批量自动化调用。 |
 | **`SHA256SUMS.txt`** | 所有发布产物的 SHA-256 校验值，可通过 `Get-FileHash <文件> -Algorithm SHA256` 校验完整性。 |
 
@@ -76,7 +76,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\HardwareInspector.ps1 
 | 命令行参数 | 等效环境变量（供单文件 `.cmd` 使用） | 功能说明 |
 | :--- | :--- | :--- |
 | `-OutputDir <路径>` | `INSPECTOR_BASE_DIR=<路径>` | 指定 HTML 与 JSON 报告输出目录 |
-| `-ExportJson` | `HWI_EXPORT_JSON=1` | 额外导出 `硬件体检数据_<主机>_<时间>.json` 结构化数据 |
+| `-ExportJson` | `HWI_EXPORT_JSON=1` | 额外导出 `HardwareReport_<Host>_<Time>.json` 结构化数据 |
 | `-IncludeUsb` | — | 将外置 USB 存储设备纳入存储模块主评分 |
 | `-NoHtml` | — | 仅在终端输出检测结果，不生成 HTML 文件 |
 | `-NoOpen` | `HWI_NO_OPEN=1` | 生成 HTML 报告后不自动启动浏览器 |
@@ -135,8 +135,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\HardwareInspector.ps1 
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │                         分发与启动层 (Zero-Install)                          │
 │  • 在线引导: get.ps1 (纯 7-bit ASCII, TLS 1.2, UTF-8 字节解码, 防劫持验签)   │
-│  • 离线单文件: 一键硬件体检_单文件便携版.cmd (ASCII 批处理头 + UTF-8 PS 载荷) │
-│  • 模块化入口: 一键硬件体检.bat ──► HardwareInspector.ps1 (UTF-8 with BOM)   │
+│  • 离线单文件: PC-Hardware-Inspector-Portable.cmd (ASCII 批处理 + UTF-8 载荷)│
+│  • 模块化入口: Run-Inspector.bat ──► HardwareInspector.ps1 (UTF-8 with BOM)  │
 └───────────────────────────────────────┬──────────────────────────────────────┘
                                         ▼
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -159,7 +159,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\HardwareInspector.ps1 
 
 - **Windows PowerShell 5.1 + `.NET` `Add-Type` 内联 C#**：每一台原版 Windows 10、Windows 11 及 Windows Server 均出厂内置 PowerShell 5.1 与 `.NET Framework 4.x` C# 编译器，无需用户安装 Python、Node.js 或 VC++ 运行库，单文件体积仅约 180 KB。
 - **零内核驱动（Driverless）跨架构安全模型**：传统硬件检测软件常捆绑 `WinRing0.sys` 等老旧内核驱动，在 **Windows on ARM (`ARM64`)** 上因驱动无法跨架构仿真而直接失效，在开启「内存完整性（HVCI）」的 Win11 或安装反作弊系统的电脑上常被拦截甚至蓝屏。本工具全部走用户态标准 Win32 IOCTL、WMI 与系统注册表，原生通吃 `x86`、`x64` 与 `ARM64`。
-- **Polyglot 单文件无编码陷阱封装**：
+- **Polyglot 单文件与纯 ASCII 文件命名规范**：
+  - **全仓库文件名及生成的报告文件名（`HardwareReport_<Host>_<Time>.html` / `.json`）均采用纯 7-bit ASCII 英文命名**，彻底规避英文/日文 Windows、WinPE、Git 八进制转义、ZIP 跨平台解压及 GitHub Releases 附件清洗带来的文件名乱码问题；同时保留 **100% 中文交互终端、中文可视化 HTML 报告与中文反馈表单**。
   - Windows `cmd.exe` 若遇到文件头含 UTF-8 BOM（`EF BB BF`）会在第一行报错；而 Windows PowerShell 5.1 若读取**不含** UTF-8 BOM 的 `.ps1` 文件，则会按系统本地 ANSI 代码页（中文系统为 GBK，英文系统为 Windows-1252）错误解码中文字符串。
   - 单文件便携版 `.cmd` 前 22 行采用**无 BOM 纯 ASCII** 批处理脚本负责 UAC 提权与自定位，在 `exit /b` 之后存放明文 UTF-8 PowerShell 源码；运行时由引导命令按 `Encoding::UTF8` 精确切片并以 **UTF-8 with BOM** 写入临时 `.ps1` 执行，既彻底根除跨语言系统乱码，又避免 Base64 编码命令触发杀毒软件 AMSI 误报。
 
@@ -200,10 +201,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\HardwareInspector.ps1 
 本项目源码以 `HardwareInspector.ps1` 为单一事实来源（Single Source of Truth）。当你修改了 `HardwareInspector.ps1` 或 `get.ps1` 后，在仓库根目录运行构建脚本即可完成编码规范化、AST 语法静态检查并重新编译生成单文件便携版：
 
 ```powershell
-# 1. 本地规范化编码 (UTF-8 BOM / 纯 ASCII) 并重新打包《一键硬件体检_单文件便携版.cmd》
+# 1. 本地规范化编码 (UTF-8 BOM / 纯 ASCII) 并重新打包 PC-Hardware-Inspector-Portable.cmd
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-SingleFile.ps1
 
-# 2. 执行 CI 级严格静态检查 (验证 PS 5.1 AST 零语法错误、无弯引号隐患、纯 ASCII 约束及单文件哈希同步)
+# 2. 执行 CI 级严格静态检查 (验证纯 ASCII 文件名、PS 5.1 AST 零错误、无弯引号隐患及单文件哈希同步)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-SingleFile.ps1 -Check
 
 # 3. 编译生成完整的 GitHub Release 分发产物目录 (dist\) 与 SHA256SUMS.txt
@@ -219,7 +220,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-SingleFile.ps1 -
 - **持续集成校验（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）**：每次推送到 `main` 分支或提交 PR 时自动在 `windows-latest` 环境运行，分别使用 **Windows PowerShell 5.1** 与 **PowerShell 7** 执行 `Build-SingleFile.ps1 -Check` 语法编码校验，并对 `.ps1` 主脚本与编译出的单文件 `.cmd` 进行端到端冒烟实测，确保生成的 HTML 与 JSON 报告完整有效。
 - **自动编译发布 Release（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）**：当推送符合语义化版本规范的 Git 标签（如 `v1.0.0`）时自动触发：
   1. 校验 Git 标签号必须与 `HardwareInspector.ps1` 内的 `$ToolVersion` 严格一致；
-  2. 调用 `Build-SingleFile.ps1 -ReleaseOutDir dist` 编译出中英文单文件便携版 `.cmd`、独立 `HardwareInspector.ps1`、完整 `PC-Hardware-Inspector-vX.Y.Z.zip` 压缩包及 `SHA256SUMS.txt`；
+  2. 调用 `Build-SingleFile.ps1 -ReleaseOutDir dist` 编译出独立单文件 `PC-Hardware-Inspector-Portable.cmd`、独立 `HardwareInspector.ps1`、完整 `PC-Hardware-Inspector-vX.Y.Z.zip` 压缩包及 `SHA256SUMS.txt`；
   3. 对编译产物执行无头冒烟测试，测试通过后自动创建 GitHub Release 并挂载全部便携文件与校验表。
 
 发布新版本的标准流程：

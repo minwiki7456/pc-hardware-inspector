@@ -51,7 +51,7 @@ param(
 
 # ---- 版本与项目信息 (发布时 CI 会校验 Git Tag 必须等于 v$ToolVersion) ----
 $ToolName    = "PC Hardware Inspector"
-$ToolVersion = "1.0.0"
+$ToolVersion = "1.0.1"
 $KbDate      = "2026.12"
 $RepoSlug    = "minwiki7456/pc-hardware-inspector"
 $RepoUrl     = "https://github.com/$RepoSlug"
@@ -2617,7 +2617,7 @@ $timestampTag = (Get-Date).ToString("yyyyMMdd_HHmmss")
 $safeHost = ($env:COMPUTERNAME -replace '[^\w\-]', '_')
 
 if ($ExportJson) {
-    $jsonFile = Join-Path $OutputDir "硬件体检数据_${safeHost}_${timestampTag}.json"
+    $jsonFile = Join-Path $OutputDir "HardwareReport_${safeHost}_${timestampTag}.json"
     $exportObj = [PSCustomObject]@{
         Version          = $ToolVersion
         Tool             = $ToolName
@@ -2656,7 +2656,7 @@ if ($ExportJson) {
 }
 
 if (-not $NoHtml) {
-    $htmlFile = Join-Path $OutputDir "硬件体检报告_${safeHost}_${timestampTag}.html"
+    $htmlFile = Join-Path $OutputDir "HardwareReport_${safeHost}_${timestampTag}.html"
 
     function Get-BadgeClass([string]$lvl) {
         switch ($lvl) { "BAD" { return "badge-bad" } "WARN" { return "badge-warn" } default { return "badge-good" } }

@@ -36,8 +36,8 @@ jobs:
           $outDir = Join-Path $env:RUNNER_TEMP "hwi-ps1-test"
           New-Item -ItemType Directory -Path $outDir -Force | Out-Null
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\HardwareInspector.ps1 -OutputDir $outDir -ExportJson -NoOpen -NoPause
-          $html = @(Get-ChildItem -Path $outDir -Filter "*.html")
-          $json = @(Get-ChildItem -Path $outDir -Filter "*.json")
+          $html = @(Get-ChildItem -Path $outDir -Filter "HardwareReport_*.html")
+          $json = @(Get-ChildItem -Path $outDir -Filter "HardwareReport_*.json")
           if ($html.Count -lt 1 -or $html[0].Length -lt 8192) { throw "HTML report missing or unexpectedly small!" }
           if ($json.Count -lt 1) { throw "JSON export missing!" }
           $parsed = Get-Content -LiteralPath $json[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -58,6 +58,6 @@ jobs:
           Copy-Item -LiteralPath $portableSrc -Destination $portableRun -Force
           & cmd.exe /c "`"$portableRun`""
           if ($LASTEXITCODE -ne 0) { throw "Portable .cmd exited with code $LASTEXITCODE" }
-          $html = @(Get-ChildItem -Path $cmdOutDir -Filter "*.html")
+          $html = @(Get-ChildItem -Path $cmdOutDir -Filter "HardwareReport_*.html")
           if ($html.Count -lt 1 -or $html[0].Length -lt 8192) { throw "Portable .cmd failed to generate HTML report!" }
           Write-Host "[OK] Portable .cmd smoke test passed: $($html[0].FullName)"

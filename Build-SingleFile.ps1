@@ -18,8 +18,8 @@ $dir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $PSScriptRoot } e
 
 $ps1Path       = Join-Path $dir "HardwareInspector.ps1"
 $getPs1Path    = Join-Path $dir "get.ps1"
-$batPath       = Join-Path $dir "一键硬件体检.bat"
-$singleCmdPath = Join-Path $dir "一键硬件体检_单文件便携版.cmd"
+$batPath       = Join-Path $dir "Run-Inspector.bat"
+$singleCmdPath = Join-Path $dir "PC-Hardware-Inspector-Portable.cmd"
 $readmePath    = Join-Path $dir "README.md"
 $licensePath   = Join-Path $dir "LICENSE"
 
@@ -98,7 +98,14 @@ $cmdHeader  = ($cmdHeader -replace "`r?`n", "`r`n")
 $fullSingle = $cmdHeader + "`r`n" + $ps1Content
 
 if ($Check) {
-    Write-Output "[CHECK] Validating PowerShell AST syntax..."
+    Write-Output "[CHECK] Validating pure-ASCII filenames & PowerShell AST syntax..."
+    foreach ($item in @(Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -ne ".git" })) {
+        foreach ($ch in $item.Name.ToCharArray()) {
+            if ([int]$ch -gt 127) {
+                throw "Non-ASCII filename detected in repository root: '$($item.Name)'. Keep all filenames pure ASCII."
+            }
+        }
+    }
     Assert-PowerShellAstValid -FilePath $ps1Path
     Assert-PowerShellAstValid -FilePath $PSCommandPath
     if (Test-Path -LiteralPath $getPs1Path) {
@@ -108,7 +115,7 @@ if ($Check) {
     }
     if (Test-Path -LiteralPath $batPath) {
         Assert-PureAscii -FilePath $batPath
-        Write-Output "[CHECK] Launcher .bat 7-bit ASCII check passed."
+        Write-Output "[CHECK] Run-Inspector.bat 7-bit ASCII check passed."
     }
     # 检查主脚本是否有 UTF-8 BOM
     $rawPs1Bytes = [System.IO.File]::ReadAllBytes($ps1Path)
@@ -136,7 +143,7 @@ if ($Check) {
 # 1. 写入 UTF-8 with BOM 的 HardwareInspector.ps1
 [System.IO.File]::WriteAllText($ps1Path, $ps1Content, (New-Object System.Text.UTF8Encoding($true)))
 
-# 2. 规范化 一键硬件体检.bat (纯 ASCII 无 BOM + CRLF)
+# 2. 规范化 Run-Inspector.bat (纯 ASCII 无 BOM + CRLF)
 if (Test-Path -LiteralPath $batPath) {
     $batContent = [System.IO.File]::ReadAllText($batPath, [System.Text.Encoding]::ASCII)
     $batContent = ($batContent -replace "`r?`n", "`r`n")

@@ -1,4 +1,6 @@
 # Local generated inspection reports
+HardwareReport_*.html
+HardwareReport_*.json
 硬件体检报告_*.html
 硬件体检数据_*.json
 
